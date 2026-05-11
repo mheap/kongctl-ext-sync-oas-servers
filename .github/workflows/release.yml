@@ -1,0 +1,142 @@
+name: release
+
+# Builds platform-specific archives whenever a vX.Y.Z tag is pushed and
+# attaches them to the matching GitHub Release.
+#
+# Each archive expands to:
+#
+#   kongctl-extension.yaml
+#   README.md
+#   bin/kongctl-ext-hello-go
+#
+# That layout matches what `kongctl install extension <owner>/<repo>` expects
+# from a release asset, so users can install or upgrade with a single command.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (e.g. v0.1.0). Required for manual runs."
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: prepare-release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+
+    steps:
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'; then
+            echo "tag must match vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease, got '$tag'" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout selected ref
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create release tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          existing_ref="$(git ls-remote --tags origin "refs/tags/${TAG}" | awk '{print $1}')"
+          if [ -n "$existing_ref" ]; then
+            echo "Tag ${TAG} already exists; release will build from the existing tag."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/${TAG}"
+
+  release:
+    name: ${{ matrix.goos }}-${{ matrix.goarch }}
+    needs: prepare
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build extension binary
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist/package/bin
+          go build \
+            -trimpath \
+            -ldflags "-s -w" \
+            -o dist/package/bin/kongctl-ext-hello-go \
+            .
+          chmod +x dist/package/bin/kongctl-ext-hello-go
+
+      - name: Stage manifest and docs
+        run: |
+          cp kongctl-extension.yaml dist/package/
+          cp README.md dist/package/
+
+      - name: Create release archive
+        id: archive
+        run: |
+          archive="kongctl-ext-hello-go-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz"
+          tar -C dist/package -czf "dist/$archive" \
+            kongctl-extension.yaml \
+            README.md \
+            bin/kongctl-ext-hello-go
+          ( cd dist && sha256sum "$archive" > "$archive.sha256" )
+          echo "archive=dist/$archive" >> "$GITHUB_OUTPUT"
+          echo "checksum=dist/$archive.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ${{ needs.prepare.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.archive.outputs.archive }}
+            ${{ steps.archive.outputs.checksum }}

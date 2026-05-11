@@ -1,0 +1,22 @@
+schema_version: 1
+
+publisher: mheap
+name: sync-oas-servers
+summary: Sync an API version's OpenAPI servers from a control plane's proxy URLs
+
+runtime:
+  command: bin/kongctl-ext-sync-oas-servers
+
+command_paths:
+  - id: sync_oas_servers
+    path:
+      - name: sync-oas-servers
+    summary: Rewrite an API version's OpenAPI servers from control plane proxy URLs
+    description: |
+      Fetches a control plane, reads config.proxy_urls, rewrites the top-level
+      OpenAPI servers block for an API version, and uploads the updated spec.
+    usage: kongctl sync-oas-servers --control-plane-name <name> --api-name <name> [--version-name <name>] [--dry-run] [--force-server <url>]
+    examples:
+      - kongctl sync-oas-servers --control-plane-name payments --api-name securebank-api --dry-run
+      - kongctl sync-oas-servers --control-plane-name payments --api-name securebank-api --version-name 1.0.0
+      - kongctl sync-oas-servers --api-name securebank-api --force-server https://proxy.example.com:443
